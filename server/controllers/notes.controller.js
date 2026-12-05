@@ -25,7 +25,7 @@ function getCloudinaryResourceType(filename) {
 function getBaseUrl() {
   return process.env.BACKEND_URL
     || process.env.RENDER_EXTERNAL_URL
-    || (process.env.NODE_ENV === 'production' ? 'https://notesvilla-sige.onrender.com' : 'http://localhost:5000');
+    || (process.env.NODE_ENV === 'production' ? 'https://notesvilla.onrender.com' : 'http://localhost:5000');
 }
 
 // format note for frontend
@@ -46,15 +46,15 @@ function formatNote(row) {
   }
 
   let fileUrl = row.fileUrl || row.file_url || '';
-  if (fileUrl.includes('notesvilla.onrender.com')) {
-    fileUrl = fileUrl.replace(/https?:\/\/notesvilla\.onrender\.com/g, getBaseUrl());
+  if (fileUrl.includes('notesvilla-sige.onrender.com') || fileUrl.includes('notesvilla.onrender.com')) {
+    fileUrl = fileUrl.replace(/https?:\/\/notesvilla(?:-sige)?\.onrender\.com/g, getBaseUrl());
   }
 
   const rawFiles = Array.isArray(row.files) ? row.files : [];
   const files = rawFiles.map(f => {
     let fUrl = f.fileUrl || '';
-    if (fUrl.includes('notesvilla.onrender.com')) {
-      fUrl = fUrl.replace(/https?:\/\/notesvilla\.onrender\.com/g, getBaseUrl());
+    if (fUrl.includes('notesvilla-sige.onrender.com') || fUrl.includes('notesvilla.onrender.com')) {
+      fUrl = fUrl.replace(/https?:\/\/notesvilla(?:-sige)?\.onrender\.com/g, getBaseUrl());
     }
     return { ...f, fileUrl: fUrl };
   });
@@ -479,18 +479,42 @@ exports.listFolders = async (req, res) => {
       filter.subjectName = new RegExp(`^${subjectName.trim()}$`, 'i');
     }
 
-    // 1. Fetch folders from Folder collection
-    const dbFolders = await Folder.find(filter).sort({ name: 1 }).lean();
-
-    // 2. Auto-sync: discover any folderNames on existing notes not yet in Folder collection
-    try {
-      const distinctFolderNames = await Note.distinct('folderName', {
+    // Execute folder list, distinct folder discovery, note counts, and root count in parallel
+    const [dbFolders, distinctFolderNames, noteCounts, rootCount] = await Promise.all([
+      Folder.find(filter).sort({ name: 1 }).lean(),
+      Note.distinct('folderName', {
         ...filter,
         folderName: { $exists: true, $ne: null, $nin: ['', 'none', 'root'] }
-      });
+      }).catch(() => []),
+      Note.aggregate([
+        {
+          $match: {
+            ...filter,
+            folderName: { $exists: true, $ne: null, $nin: ['', 'none', 'root'] }
+          }
+        },
+        {
+          $group: {
+            _id: { $toLower: '$folderName' },
+            count: { $sum: 1 }
+          }
+        }
+      ]),
+      Note.countDocuments({
+        ...filter,
+        $or: [
+          { folderName: null },
+          { folderName: '' },
+          { folderName: 'none' },
+          { folderName: 'root' },
+          { folderName: { $exists: false } }
+        ]
+      })
+    ]);
 
+    // Auto-sync: discover any folderNames on existing notes not yet in Folder collection
+    try {
       const knownNames = new Set(dbFolders.map(f => f.name.toLowerCase()));
-
       for (const fName of distinctFolderNames) {
         if (fName && typeof fName === 'string' && !knownNames.has(fName.toLowerCase())) {
           const sampleNote = await Note.findOne({ ...filter, folderName: fName }).lean();
@@ -510,37 +534,9 @@ exports.listFolders = async (req, res) => {
       console.log('Folder sync error:', syncErr.message);
     }
 
-    // 3. Count notes per folder
-    const noteCounts = await Note.aggregate([
-      { 
-        $match: { 
-          ...filter, 
-          folderName: { $exists: true, $ne: null, $nin: ['', 'none', 'root'] } 
-        } 
-      },
-      { 
-        $group: { 
-          _id: { $toLower: '$folderName' }, 
-          count: { $sum: 1 }
-        } 
-      }
-    ]);
-
     const countMap = {};
     noteCounts.forEach(c => {
       if (c._id) countMap[c._id] = c.count;
-    });
-
-    // 4. Count root notes (notes without a folder)
-    const rootCount = await Note.countDocuments({
-      ...filter,
-      $or: [
-        { folderName: null },
-        { folderName: '' },
-        { folderName: 'none' },
-        { folderName: 'root' },
-        { folderName: { $exists: false } }
-      ]
     });
 
     const formattedFolders = dbFolders.map(f => ({

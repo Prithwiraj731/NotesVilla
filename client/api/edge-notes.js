@@ -1,4 +1,4 @@
-const RENDER_API_BASE = 'https://notesvilla-sige.onrender.com/api';
+const RENDER_API_BASE = 'https://notesvilla.onrender.com/api';
 
 async function fetchJsonWithTimeout(url, timeoutMs = 8000) {
   const controller = new AbortController();

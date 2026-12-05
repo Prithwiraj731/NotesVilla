@@ -93,7 +93,7 @@ export default function DocViewer({
         const storedFilename = urlObj.pathname.split('/').pop();
         const backendBase = (import.meta.env.VITE_API_BASE
           ? import.meta.env.VITE_API_BASE.replace(/\/api\/?$/, '')
-          : (window.location.hostname === 'localhost' ? 'http://localhost:5000' : 'https://notesvilla-sige.onrender.com')).replace(/https?:\/\/notesvilla\.onrender\.com/g, 'https://notesvilla-sige.onrender.com');
+          : (window.location.hostname === 'localhost' ? 'http://localhost:5000' : 'https://notesvilla.onrender.com')).replace(/https?:\/\/notesvilla-sige\.onrender\.com/g, 'https://notesvilla.onrender.com');
         return `${backendBase}/api/notes/download/${storedFilename}?name=${encodeURIComponent(fileName)}`;
       } catch (e) {
         // Fall through to default

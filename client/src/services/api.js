@@ -3,9 +3,9 @@ import axios from 'axios';
 const rawBaseURL = import.meta.env.VITE_API_BASE 
   || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
     ? 'http://localhost:5000/api'
-    : 'https://notesvilla-sige.onrender.com/api');
+    : 'https://notesvilla.onrender.com/api');
 
-const resolvedBaseURL = rawBaseURL.replace(/https?:\/\/notesvilla\.onrender\.com/g, 'https://notesvilla-sige.onrender.com');
+const resolvedBaseURL = rawBaseURL.replace(/https?:\/\/notesvilla-sige\.onrender\.com/g, 'https://notesvilla.onrender.com');
 
 const API = axios.create({
   baseURL: resolvedBaseURL,

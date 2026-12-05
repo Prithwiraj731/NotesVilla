@@ -287,8 +287,8 @@ export const convertToDownloadUrl = (fileUrl, originalName) => {
     const baseUrl = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
       ? 'http://localhost:5000'
       : (import.meta.env.VITE_API_BASE
-          ? import.meta.env.VITE_API_BASE.replace(/\/api\/?$/, '').replace(/https?:\/\/notesvilla\.onrender\.com/g, 'https://notesvilla-sige.onrender.com')
-          : 'https://notesvilla-sige.onrender.com');
+          ? import.meta.env.VITE_API_BASE.replace(/\/api\/?$/, '').replace(/https?:\/\/notesvilla-sige\.onrender\.com/g, 'https://notesvilla.onrender.com')
+          : 'https://notesvilla.onrender.com');
 
     return `${baseUrl}/api/notes/download/${filename}?name=${encodeURIComponent(originalName)}`;
   } catch (error) {
@@ -303,10 +303,10 @@ export const normalizeFileUrl = (url) => {
   try {
     const prodBase = (import.meta.env.VITE_API_BASE 
       ? import.meta.env.VITE_API_BASE.replace(/\/api\/?$/, '') 
-      : 'https://notesvilla-sige.onrender.com').replace(/https?:\/\/notesvilla\.onrender\.com/g, 'https://notesvilla-sige.onrender.com');
+      : 'https://notesvilla.onrender.com').replace(/https?:\/\/notesvilla-sige\.onrender\.com/g, 'https://notesvilla.onrender.com');
 
     // Always replace old render domain with current render domain
-    let normalized = url.replace(/https?:\/\/notesvilla\.onrender\.com/g, prodBase);
+    let normalized = url.replace(/https?:\/\/notesvilla-sige\.onrender\.com/g, prodBase);
 
     const u = new URL(normalized, window.location.origin);
     const isLocalhost = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
@@ -317,6 +317,6 @@ export const normalizeFileUrl = (url) => {
     }
     return normalized;
   } catch (e) {
-    return url.replace(/https?:\/\/notesvilla\.onrender\.com/g, 'https://notesvilla-sige.onrender.com');
+    return url.replace(/https?:\/\/notesvilla-sige\.onrender\.com/g, 'https://notesvilla.onrender.com');
   }
 };
