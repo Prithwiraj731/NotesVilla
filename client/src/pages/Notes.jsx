@@ -5,6 +5,7 @@ import { downloadFile, downloadMultipleFiles } from '../utils/downloadUtils';
 import DocViewer, { getFileCategory } from '../components/DocViewer';
 import { resolveNoteCategory } from '../utils/categoryUtils';
 import { getCachedData, setCachedData } from '../utils/cacheUtils';
+import { preloadNotesBundle, subscribePreloader, getLatestSnapshot } from '../utils/notesPreloader';
 import { 
   Search, 
   Download, 
@@ -121,13 +122,15 @@ export default function Notes() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const cachedNotes = getCachedData('notes_all') || [];
-  const cachedSubjs = getCachedData('subjects_list') || [];
+  const initialSnapshot = getLatestSnapshot();
 
-  const [rawSubjects, setRawSubjects] = useState(() => (Array.isArray(cachedSubjs) ? cachedSubjs.map(s => (typeof s === 'string' ? s : (s.name || s.subjectName || ''))).filter(Boolean) : []));
-  const [notes, setNotes] = useState(() => (Array.isArray(cachedNotes) ? cachedNotes : []));
-  const [folders, setFolders] = useState([]);
-  const [loading, setLoading] = useState(() => (!cachedNotes || cachedNotes.length === 0));
+  const [rawSubjects, setRawSubjects] = useState(() => (
+    initialSnapshot.subjects.map(s => (typeof s === 'string' ? s : (s.name || s.subjectName || ''))).filter(Boolean)
+  ));
+  const [notes, setNotes] = useState(() => initialSnapshot.notes);
+  const [folders, setFolders] = useState(() => initialSnapshot.folders);
+  const [loading, setLoading] = useState(() => initialSnapshot.notes.length === 0);
+  const [slowWakeup, setSlowWakeup] = useState(false);
   const [error, setError] = useState('');
 
   // Selected subject & folder: initialized directly from URL query param
@@ -170,16 +173,72 @@ export default function Notes() {
     }
   }, [selectedSubject, selectedFolder]);
 
-  // Initial load
-  const hasFetchedRef = React.useRef(false);
+  // Hydrate instantly via Edge/SWR preloader & keep synced with live server
   useEffect(() => {
-    if (!hasFetchedRef.current) {
-      hasFetchedRef.current = true;
-      loadSubjects();
-      loadAllNotes();
-      loadAllFolders();
-    }
+    const unsubscribe = subscribePreloader({
+      onData: (payload) => {
+        if (Array.isArray(payload?.notes) && payload.notes.length > 0) {
+          setNotes(payload.notes);
+          setLoading(false);
+          setError('');
+          setSlowWakeup(false);
+        }
+        if (Array.isArray(payload?.subjects) && payload.subjects.length > 0) {
+          setRawSubjects(
+            payload.subjects.map(s => (typeof s === 'string' ? s : (s.name || s.subjectName || ''))).filter(Boolean)
+          );
+        }
+        if (Array.isArray(payload?.folders)) {
+          setFolders(payload.folders);
+        }
+      },
+      onStatus: (status) => {
+        if (!status) return;
+        if (typeof status.slowWakeup === 'boolean') {
+          setSlowWakeup(status.slowWakeup);
+        }
+        if (status.error && notes.length === 0) {
+          setError(status.error);
+          setLoading(false);
+        } else if (status.loading === false) {
+          setLoading(false);
+        }
+      }
+    });
+
+    preloadNotesBundle().then((payload) => {
+      if (Array.isArray(payload?.notes) && payload.notes.length > 0) {
+        setNotes(payload.notes);
+      }
+      if (Array.isArray(payload?.subjects) && payload.subjects.length > 0) {
+        setRawSubjects(
+          payload.subjects.map(s => (typeof s === 'string' ? s : (s.name || s.subjectName || ''))).filter(Boolean)
+        );
+      }
+      if (Array.isArray(payload?.folders)) {
+        setFolders(payload.folders);
+      }
+      setLoading(false);
+      setError('');
+      setSlowWakeup(false);
+    }).catch((err) => {
+      const snap = getLatestSnapshot();
+      if (snap.notes.length === 0) {
+        setError(err?.message || 'Could not reach the academic server. Please tap Retry.');
+      }
+      setLoading(false);
+      setSlowWakeup(false);
+    });
+
+    return unsubscribe;
   }, []);
+
+  const handleRetryLoad = () => {
+    setError('');
+    setSlowWakeup(false);
+    if (notes.length === 0) setLoading(true);
+    preloadNotesBundle({ force: true }).catch(() => {});
+  };
 
   // Sync selectedSubject and selectedFolder with URL query params
   useEffect(() => {
@@ -753,7 +812,25 @@ export default function Notes() {
             {loading ? (
               <div className="notes-loading-state">
                 <RefreshCw size={28} className="spin-animate" style={{ margin: '0 auto 1rem', color: 'var(--accent-orange)' }} />
-                <div>Loading academic subjects...</div>
+                <div>{slowWakeup ? 'Waking up academic server... hang tight (first load takes a few seconds)' : 'Loading academic subjects...'}</div>
+              </div>
+            ) : error && filteredSubjects.length === 0 ? (
+              <div className="cyber-panel notes-empty-panel">
+                <RefreshCw size={44} style={{ color: 'var(--accent-orange)', margin: '0 auto 1rem', opacity: 0.75 }} />
+                <h3 style={{ color: '#ffffff', fontFamily: 'var(--font-cyber)', fontSize: '1.2rem', marginBottom: '0.5rem' }}>
+                  SERVER TAKING LONGER THAN USUAL
+                </h3>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', maxWidth: '480px', margin: '0 auto 1.5rem' }}>
+                  {error}
+                </p>
+                <button
+                  onClick={handleRetryLoad}
+                  className="cyber-btn-orange"
+                  style={{ padding: '0.6rem 1.4rem', fontSize: '0.88rem' }}
+                >
+                  <RefreshCw size={15} />
+                  <span>Retry Loading Subjects</span>
+                </button>
               </div>
             ) : filteredSubjects.length === 0 ? (
               <div className="cyber-panel notes-empty-panel">
@@ -1018,7 +1095,25 @@ export default function Notes() {
             {loading ? (
               <div className="notes-loading-state">
                 <RefreshCw size={28} className="spin-animate" style={{ margin: '0 auto 1rem', color: 'var(--accent-orange)' }} />
-                <div>Loading notes...</div>
+                <div>{slowWakeup ? 'Waking up academic server... hang tight (first load takes a few seconds)' : 'Loading notes...'}</div>
+              </div>
+            ) : error && notes.length === 0 ? (
+              <div className="cyber-panel notes-empty-panel">
+                <RefreshCw size={44} style={{ color: 'var(--accent-orange)', margin: '0 auto 1rem', opacity: 0.75 }} />
+                <h3 style={{ color: '#ffffff', fontFamily: 'var(--font-cyber)', fontSize: '1.2rem', marginBottom: '0.5rem' }}>
+                  COULD NOT CONNECT TO SERVER
+                </h3>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', maxWidth: '480px', margin: '0 auto 1.5rem' }}>
+                  {error}
+                </p>
+                <button
+                  onClick={handleRetryLoad}
+                  className="cyber-btn-orange"
+                  style={{ padding: '0.6rem 1.4rem', fontSize: '0.88rem' }}
+                >
+                  <RefreshCw size={15} />
+                  <span>Retry Loading Notes</span>
+                </button>
               </div>
             ) : displayedNotes.length === 0 ? (
               <div className="cyber-panel notes-empty-panel">

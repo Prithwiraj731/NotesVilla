@@ -5,18 +5,30 @@ import API from '../services/api';
 import { downloadFile, downloadMultipleFiles } from '../utils/downloadUtils';
 import DocViewer, { getFileCategory } from '../components/DocViewer';
 import { resolveNoteCategory } from '../utils/categoryUtils';
+import { getCachedData } from '../utils/cacheUtils';
+import { preloadNotesBundle } from '../utils/notesPreloader';
+
+function findNoteInList(list, id) {
+  if (!Array.isArray(list) || !id) return null;
+  return list.find(n => (n._id && n._id.toString() === id) || (n.id && n.id.toString() === id)) || null;
+}
 
 export default function NoteDetails() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [note, setNote] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [note, setNote] = useState(() => findNoteInList(getCachedData('notes_all'), id));
+  const [loading, setLoading] = useState(() => !findNoteInList(getCachedData('notes_all'), id));
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [shareToast, setShareToast] = useState('');
 
   useEffect(() => {
-    loadNote();
+    const cachedMatch = findNoteInList(getCachedData('notes_all'), id);
+    if (cachedMatch) {
+      setNote(cachedMatch);
+      setLoading(false);
+    }
+    loadNote(Boolean(cachedMatch));
   }, [id]);
 
   useEffect(() => {
@@ -27,14 +39,50 @@ export default function NoteDetails() {
     }
   }, [note]);
 
-  const loadNote = async () => {
+  const loadNote = async (hasCached = false) => {
     try {
-      setLoading(true);
-      const response = await API.get(`/notes/note/${id}`);
-      setNote(response.data);
+      if (!hasCached) {
+        setLoading(true);
+      }
+      setError('');
+
+      let resolved = false;
+
+      // Race fast Edge/preloader bundle against direct note endpoint so shared links open in ~100ms
+      const edgeLookup = preloadNotesBundle()
+        .then(bundle => {
+          const match = findNoteInList(bundle?.notes, id);
+          if (match && !resolved) {
+            setNote(match);
+            setLoading(false);
+          }
+          return match;
+        })
+        .catch(() => null);
+
+      const directLookup = API.get(`/notes/note/${id}`)
+        .then(res => {
+          if (res?.data) {
+            resolved = true;
+            setNote(res.data);
+            setLoading(false);
+          }
+          return res?.data || null;
+        });
+
+      const winner = await Promise.race([
+        edgeLookup.then(m => m || directLookup),
+        directLookup
+      ]);
+
+      if (!winner && !hasCached) {
+        setError('Failed to load note details');
+      }
     } catch (err) {
       console.error('Error loading note:', err);
-      setError('Failed to load note details');
+      if (!hasCached && !findNoteInList(getCachedData('notes_all'), id)) {
+        setError('Failed to load note details');
+      }
     } finally {
       setLoading(false);
     }

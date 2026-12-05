@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import API from "../services/api";
 import UbuntuLabSetup from "../components/UbuntuLabSetup";
 import { getCachedData, setCachedData } from "../utils/cacheUtils";
+import { preloadNotesBundle, subscribePreloader, getLatestSnapshot } from "../utils/notesPreloader";
 import { 
   BookOpen, 
   Layers, 
@@ -19,32 +20,40 @@ import {
 export default function Home() {
   const nav = useNavigate();
   const [dynamicSubjects, setDynamicSubjects] = useState(() => {
+    const snapshot = getLatestSnapshot();
+    if (snapshot.subjects.length > 0) {
+      return snapshot.subjects.map(s => s.name || s).filter(Boolean);
+    }
     const cached = getCachedData('subjects_list');
     return Array.isArray(cached) ? cached.map(s => s.name || s) : [];
   });
   const [loading, setLoading] = useState(() => !getCachedData('subjects_list'));
 
   useEffect(() => {
-    loadDynamicSubjects();
-  }, []);
+    const unsubscribe = subscribePreloader({
+      onData: (payload) => {
+        if (Array.isArray(payload?.subjects) && payload.subjects.length > 0) {
+          setDynamicSubjects(payload.subjects.map(s => s.name || s).filter(Boolean));
+          setLoading(false);
+        }
+      },
+      onStatus: (status) => {
+        if (status?.loading === false) {
+          setLoading(false);
+        }
+      }
+    });
 
-  const loadDynamicSubjects = async () => {
-    try {
-      if (!getCachedData('subjects_list')) {
-        setLoading(true);
+    preloadNotesBundle().then((payload) => {
+      if (Array.isArray(payload?.subjects) && payload.subjects.length > 0) {
+        setDynamicSubjects(payload.subjects.map(s => s.name || s).filter(Boolean));
       }
-      const res = await API.get('/notes/subjects');
-      if (Array.isArray(res.data) && res.data.length > 0) {
-        const subjects = res.data.map(s => s.name || s);
-        setDynamicSubjects(subjects);
-        setCachedData('subjects_list', res.data);
-      }
-    } catch (err) {
-      console.error("Error loading subjects:", err);
-    } finally {
+    }).catch(() => {}).finally(() => {
       setLoading(false);
-    }
-  };
+    });
+
+    return unsubscribe;
+  }, []);
 
   return (
     <div className="home-page-container">

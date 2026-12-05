@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import API, { setAuthToken } from '../services/api';
 import { resolveNoteCategory } from '../utils/categoryUtils';
+import { setCachedData, clearAllNotesCache } from '../utils/cacheUtils';
 import { 
   Upload, 
   FileText, 
@@ -246,6 +247,9 @@ export default function AdminUpload() {
       const response = await API.get('/notes?limit=300');
       const notesData = Array.isArray(response.data) ? response.data : (response.data.notes || []);
       setNotes(notesData);
+      if (Array.isArray(notesData) && notesData.length > 0) {
+        setCachedData('notes_all', notesData);
+      }
       
       const distinct = [...new Set(notesData.map(n => n.subjectName).filter(Boolean))];
       if (distinct.length > 0) {
@@ -658,6 +662,7 @@ export default function AdminUpload() {
       setLoading(true);
       await API.delete(`/notes/note/${noteToDelete._id || noteToDelete.id}`);
       setSuccess('Note deleted successfully');
+      clearAllNotesCache();
       setDeleteModalOpen(false);
       setNoteToDelete(null);
       fetchNotes();
@@ -788,6 +793,7 @@ export default function AdminUpload() {
           folderToUpload ? `into folder "${folderToUpload}"` : 'directly under subject'
         } for ${form.subjectName.trim()}!`
       );
+      clearAllNotesCache();
       
       // Reset form
       setForm({

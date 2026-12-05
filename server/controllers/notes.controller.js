@@ -84,6 +84,19 @@ function formatNote(row) {
 // In-memory cache for fast response times
 const notesCache = new Map();
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+let supabaseUnavailable = false;
+
+function markSupabaseIfMissing(error) {
+  if (!error) return;
+  const msg = `${error.code || ''} ${error.message || ''}`;
+  if (msg.includes('PGRST205') || msg.includes('42P01') || msg.includes('does not exist')) {
+    supabaseUnavailable = true;
+  }
+}
+
+function setPublicCacheHeaders(res) {
+  res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=120');
+}
 
 function getCached(key) {
   const item = notesCache.get(key);
@@ -196,35 +209,8 @@ exports.uploadNote = async (req, res) => {
 
     let savedNote = null;
 
-    // 1. Try Supabase
-    try {
-      const { data: insertedNote, error: supabaseError } = await supabase
-        .from('notes')
-        .insert({
-          title,
-          subject_name: trimmedSubject,
-          category: noteCategory,
-          folder_name: cleanFolderName,
-          folder_id: targetFolderId ? targetFolderId.toString() : null,
-          date: noteDate.toISOString(),
-          file_url: filesArray[0].fileUrl,
-          filename: filesArray[0].originalName || filesArray[0].filename,
-          file_type: primaryFileType,
-          files: filesArray,
-          uploaded_by: req.admin?.username || 'admin'
-        })
-        .select()
-        .single();
-
-      if (!supabaseError && insertedNote) {
-        savedNote = formatNote(insertedNote);
-      }
-    } catch (e) {
-      console.log('⚠️ Supabase insert exception:', e.message);
-    }
-
-    // 2. Fallback to MongoDB
-    if (!savedNote && mongoose.connection.readyState === 1) {
+    // 1. Primary save to MongoDB (fast & guaranteed schema support)
+    if (mongoose.connection.readyState === 1) {
       const mongoNote = await Note.create({
         title,
         subjectName: trimmedSubject,
@@ -240,6 +226,36 @@ exports.uploadNote = async (req, res) => {
       });
       savedNote = formatNote(mongoNote);
       console.log('✅ Note saved successfully to MongoDB!');
+    }
+
+    // 2. Fallback to Supabase only if MongoDB unavailable
+    if (!savedNote && !supabaseUnavailable) {
+      try {
+        const { data: insertedNote, error: supabaseError } = await supabase
+          .from('notes')
+          .insert({
+            title,
+            subject_name: trimmedSubject,
+            category: noteCategory,
+            folder_name: cleanFolderName,
+            folder_id: targetFolderId ? targetFolderId.toString() : null,
+            date: noteDate.toISOString(),
+            file_url: filesArray[0].fileUrl,
+            filename: filesArray[0].originalName || filesArray[0].filename,
+            file_type: primaryFileType,
+            files: filesArray,
+            uploaded_by: req.admin?.username || 'admin'
+          })
+          .select()
+          .single();
+
+        if (supabaseError) markSupabaseIfMissing(supabaseError);
+        if (!supabaseError && insertedNote) {
+          savedNote = formatNote(insertedNote);
+        }
+      } catch (e) {
+        console.log('⚠️ Supabase insert exception:', e.message);
+      }
     }
 
     if (!savedNote) {
@@ -329,35 +345,8 @@ exports.uploadSingleNote = async (req, res) => {
 
     let savedNote = null;
 
-    // 1. Try Supabase
-    try {
-      const { data: insertedNote, error: supabaseError } = await supabase
-        .from('notes')
-        .insert({
-          title,
-          subject_name: trimmedSubject,
-          category: noteCategory,
-          folder_name: cleanFolderName,
-          folder_id: targetFolderId ? targetFolderId.toString() : null,
-          date: noteDate.toISOString(),
-          file_url: fileUrl,
-          filename: file.originalname,
-          file_type: fileType,
-          files: [{ fileUrl, filename: file.filename, originalName: file.originalname, fileType }],
-          uploaded_by: req.admin?.username || 'admin'
-        })
-        .select()
-        .single();
-
-      if (!supabaseError && insertedNote) {
-        savedNote = formatNote(insertedNote);
-      }
-    } catch (e) {
-      console.log('⚠️ Supabase single upload exception:', e.message);
-    }
-
-    // 2. Fallback to MongoDB
-    if (!savedNote && mongoose.connection.readyState === 1) {
+    // 1. Primary save to MongoDB
+    if (mongoose.connection.readyState === 1) {
       const mongoNote = await Note.create({
         title,
         subjectName: trimmedSubject,
@@ -373,6 +362,36 @@ exports.uploadSingleNote = async (req, res) => {
       });
       savedNote = formatNote(mongoNote);
       console.log('✅ Single note saved successfully to MongoDB!');
+    }
+
+    // 2. Fallback to Supabase only if MongoDB unavailable
+    if (!savedNote && !supabaseUnavailable) {
+      try {
+        const { data: insertedNote, error: supabaseError } = await supabase
+          .from('notes')
+          .insert({
+            title,
+            subject_name: trimmedSubject,
+            category: noteCategory,
+            folder_name: cleanFolderName,
+            folder_id: targetFolderId ? targetFolderId.toString() : null,
+            date: noteDate.toISOString(),
+            file_url: fileUrl,
+            filename: file.originalname,
+            file_type: fileType,
+            files: [{ fileUrl, filename: file.filename, originalName: file.originalname, fileType }],
+            uploaded_by: req.admin?.username || 'admin'
+          })
+          .select()
+          .single();
+
+        if (supabaseError) markSupabaseIfMissing(supabaseError);
+        if (!supabaseError && insertedNote) {
+          savedNote = formatNote(insertedNote);
+        }
+      } catch (e) {
+        console.log('⚠️ Supabase single upload exception:', e.message);
+      }
     }
 
     if (!savedNote) {
@@ -397,40 +416,38 @@ exports.listSubjects = async (req, res) => {
     const cacheKey = 'subjects_list';
     const cached = getCached(cacheKey);
     if (cached) {
+      setPublicCacheHeaders(res);
       return res.json(cached);
     }
 
-    // Race MongoDB and Supabase in parallel for fastest response
-    const dbPromises = [];
-
-    // MongoDB promise
+    // 1. Fast path: MongoDB directly (avoids ~900ms dead Supabase roundtrip)
     if (mongoose.connection.readyState === 1) {
-      const mongoPromise = (async () => {
+      try {
         const subjects = await Note.distinct('subjectName');
-        if (!subjects || subjects.length === 0) throw new Error('No MongoDB subjects');
-        return subjects.filter(Boolean).sort().map(name => ({ name }));
-      })().catch(() => null);
-      dbPromises.push(mongoPromise);
+        if (subjects && subjects.length > 0) {
+          const formatted = subjects.filter(Boolean).sort().map(name => ({ name }));
+          setCache(cacheKey, formatted);
+          setPublicCacheHeaders(res);
+          return res.json(formatted);
+        }
+      } catch (mongoErr) {
+        console.warn('MongoDB listSubjects error:', mongoErr.message);
+      }
     }
 
-    // Supabase promise
-    const supabasePromise = (async () => {
-      const { data, error } = await supabase
-        .from('notes')
-        .select('subject_name');
-
-      if (error || !data || data.length === 0) throw new Error('No Supabase subjects');
-      const distinct = [...new Set(data.map(r => r.subject_name).filter(Boolean))].sort();
-      return distinct.map(name => ({ name }));
-    })().catch(() => null);
-    dbPromises.push(supabasePromise);
-
-    const results = await Promise.all(dbPromises);
-    const formatted = results.find(r => r !== null && r.length > 0);
-
-    if (formatted) {
-      setCache(cacheKey, formatted);
-      return res.json(formatted);
+    // 2. Fallback to Supabase if MongoDB unavailable/empty
+    if (!supabaseUnavailable) {
+      try {
+        const { data, error } = await supabase.from('notes').select('subject_name');
+        if (error) markSupabaseIfMissing(error);
+        if (!error && data && data.length > 0) {
+          const distinct = [...new Set(data.map(r => r.subject_name).filter(Boolean))].sort();
+          const formatted = distinct.map(name => ({ name }));
+          setCache(cacheKey, formatted);
+          setPublicCacheHeaders(res);
+          return res.json(formatted);
+        }
+      } catch (e) {}
     }
 
     res.json([]);
@@ -446,6 +463,12 @@ exports.listSubjects = async (req, res) => {
 exports.listFolders = async (req, res) => {
   try {
     const { subjectName } = req.query;
+    const cacheKey = `folders_${subjectName ? subjectName.trim().toLowerCase() : 'all'}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      setPublicCacheHeaders(res);
+      return res.json(cached);
+    }
 
     if (mongoose.connection.readyState !== 1) {
       return res.json({ folders: [], rootCount: 0 });
@@ -533,10 +556,13 @@ exports.listFolders = async (req, res) => {
     // Natural alphabetical sort
     formattedFolders.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
 
-    res.json({
+    const payload = {
       folders: formattedFolders,
       rootCount
-    });
+    };
+    setCache(cacheKey, payload);
+    setPublicCacheHeaders(res);
+    res.json(payload);
   } catch (err) {
     console.error('Error in listFolders:', err);
     res.status(500).json({ error: err.message, folders: [], rootCount: 0 });
@@ -730,15 +756,13 @@ exports.listNotesBySubject = async (req, res) => {
     const cacheKey = `subject_${subjectName}_${category || 'all'}_${folder || 'all'}_${page}_${limit}`;
     const cached = getCached(cacheKey);
     if (cached) {
+      setPublicCacheHeaders(res);
       return res.json(cached);
     }
 
-    // Race MongoDB and Supabase in parallel
-    const dbPromises = [];
-
-    // MongoDB promise
+    // 1. Fast path: MongoDB directly
     if (mongoose.connection.readyState === 1) {
-      const mongoPromise = (async () => {
+      try {
         const filter = { subjectName: new RegExp(`^${subjectName.trim()}$`, 'i') };
         if (category && ['Theory', 'Lab', 'Suggestions', 'Syllabus'].includes(category)) {
           filter.category = category;
@@ -758,77 +782,82 @@ exports.listNotesBySubject = async (req, res) => {
           }
         }
 
-        const [total, notes] = await Promise.all([
-          Note.countDocuments(filter),
-          Note.find(filter)
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(limit)
-            .lean()
-        ]);
-        if (!notes || notes.length === 0) throw new Error('No MongoDB results');
-        const totalPages = Math.ceil(total / limit);
-        return {
-          notes: notes.map(formatNote),
-          pagination: {
-            currentPage: page,
-            totalPages,
-            totalNotes: total,
-            hasNextPage: page < totalPages,
-            hasPrevPage: page > 1,
-            limit
-          }
-        };
-      })().catch(() => null);
-      dbPromises.push(mongoPromise);
+        const notes = await Note.find(filter)
+          .sort({ createdAt: -1 })
+          .skip(skip)
+          .limit(limit)
+          .lean();
+
+        const total = (page === 1 && notes.length < limit)
+          ? notes.length
+          : await Note.countDocuments(filter);
+
+        if (notes && notes.length > 0) {
+          const totalPages = Math.ceil(total / limit);
+          const responseData = {
+            notes: notes.map(formatNote),
+            pagination: {
+              currentPage: page,
+              totalPages,
+              totalNotes: total,
+              hasNextPage: page < totalPages,
+              hasPrevPage: page > 1,
+              limit
+            }
+          };
+          setCache(cacheKey, responseData);
+          setPublicCacheHeaders(res);
+          return res.json(responseData);
+        }
+      } catch (mongoErr) {
+        console.warn('MongoDB listNotesBySubject error:', mongoErr.message);
+      }
     }
 
-    // Supabase promise
-    const supabasePromise = (async () => {
-      let query = supabase
-        .from('notes')
-        .select('*', { count: 'exact' })
-        .eq('subject_name', subjectName);
-      
-      if (category && ['Theory', 'Lab', 'Suggestions', 'Syllabus'].includes(category)) {
-        query = query.eq('category', category);
-      }
+    // 2. Fallback to Supabase if MongoDB unavailable/empty
+    if (!supabaseUnavailable) {
+      try {
+        let query = supabase
+          .from('notes')
+          .select('*', { count: 'exact' })
+          .eq('subject_name', subjectName);
 
-      if (folder) {
-        if (folder === 'root' || folder === 'none') {
-          query = query.is('folder_name', null);
-        } else {
-          query = query.eq('folder_name', folder.trim());
+        if (category && ['Theory', 'Lab', 'Suggestions', 'Syllabus'].includes(category)) {
+          query = query.eq('category', category);
         }
-      }
 
-      const { data, count, error } = await query
-        .order('created_at', { ascending: false })
-        .range(skip, skip + limit - 1);
-
-      if (error || !data || data.length === 0) throw new Error('No Supabase results');
-      const total = count || data.length;
-      const totalPages = Math.ceil(total / limit);
-      return {
-        notes: data.map(formatNote),
-        pagination: {
-          currentPage: page,
-          totalPages,
-          totalNotes: total,
-          hasNextPage: page < totalPages,
-          hasPrevPage: page > 1,
-          limit
+        if (folder) {
+          if (folder === 'root' || folder === 'none') {
+            query = query.is('folder_name', null);
+          } else {
+            query = query.eq('folder_name', folder.trim());
+          }
         }
-      };
-    })().catch(() => null);
-    dbPromises.push(supabasePromise);
 
-    const results = await Promise.all(dbPromises);
-    const responseData = results.find(r => r !== null);
+        const { data, count, error } = await query
+          .order('created_at', { ascending: false })
+          .range(skip, skip + limit - 1);
 
-    if (responseData) {
-      setCache(cacheKey, responseData);
-      return res.json(responseData);
+        if (error) markSupabaseIfMissing(error);
+        if (!error && data && data.length > 0) {
+          const total = count || data.length;
+          const totalPages = Math.ceil(total / limit);
+          const responseData = {
+            notes: data.map(formatNote),
+            pagination: {
+              currentPage: page,
+              totalPages,
+              totalNotes: total,
+              hasNextPage: page < totalPages,
+              hasPrevPage: page > 1,
+              limit
+            }
+          };
+          setCache(cacheKey, responseData);
+          setPublicCacheHeaders(res);
+          return res.json(responseData);
+        }
+      } catch (e) {}
     }
 
     res.json({
@@ -858,15 +887,13 @@ exports.getAllNotes = async (req, res) => {
     const cacheKey = `all_notes_${subject || 'all'}_${category || 'all'}_${folder || 'all'}_${page}_${limit}`;
     const cached = getCached(cacheKey);
     if (cached) {
+      setPublicCacheHeaders(res);
       return res.json(cached);
     }
 
-    // Race MongoDB and Supabase in parallel
-    const dbPromises = [];
-
-    // MongoDB promise
+    // 1. Fast path: MongoDB directly (eliminates ~911ms Supabase 404 penalty)
     if (mongoose.connection.readyState === 1) {
-      const mongoPromise = (async () => {
+      try {
         const filter = {};
         if (subject && subject !== 'All') {
           filter.subjectName = new RegExp(`^${subject.trim()}$`, 'i');
@@ -888,78 +915,82 @@ exports.getAllNotes = async (req, res) => {
           }
         }
 
-        const [total, notes] = await Promise.all([
-          Note.countDocuments(filter),
-          Note.find(filter)
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(limit)
-            .lean()
-        ]);
-        if (!notes || notes.length === 0) throw new Error('No MongoDB results');
-        const totalPages = Math.ceil(total / limit);
-        return {
-          notes: notes.map(formatNote),
-          pagination: {
-            currentPage: page,
-            totalPages,
-            totalNotes: total,
-            hasNextPage: page < totalPages,
-            hasPrevPage: page > 1,
-            limit
-          }
-        };
-      })().catch(() => null);
-      dbPromises.push(mongoPromise);
+        const notes = await Note.find(filter)
+          .sort({ createdAt: -1 })
+          .skip(skip)
+          .limit(limit)
+          .lean();
+
+        if (notes && notes.length > 0) {
+          const total = (page === 1 && notes.length < limit)
+            ? notes.length
+            : await Note.countDocuments(filter);
+          const totalPages = Math.ceil(total / limit);
+          const responseData = {
+            notes: notes.map(formatNote),
+            pagination: {
+              currentPage: page,
+              totalPages,
+              totalNotes: total,
+              hasNextPage: page < totalPages,
+              hasPrevPage: page > 1,
+              limit
+            }
+          };
+          setCache(cacheKey, responseData);
+          setPublicCacheHeaders(res);
+          return res.json(responseData);
+        }
+      } catch (mongoErr) {
+        console.warn('MongoDB getAllNotes error:', mongoErr.message);
+      }
     }
 
-    // Supabase promise
-    const supabasePromise = (async () => {
-      let query = supabase
-        .from('notes')
-        .select('*', { count: 'exact' });
+    // 2. Fallback to Supabase if MongoDB unavailable/empty
+    if (!supabaseUnavailable) {
+      try {
+        let query = supabase
+          .from('notes')
+          .select('*', { count: 'exact' });
 
-      if (subject && subject !== 'All') {
-        query = query.eq('subject_name', subject);
-      }
-      if (category && ['Theory', 'Lab', 'Suggestions', 'Syllabus'].includes(category)) {
-        query = query.eq('category', category);
-      }
-      if (folder) {
-        if (folder === 'root' || folder === 'none') {
-          query = query.is('folder_name', null);
-        } else {
-          query = query.eq('folder_name', folder.trim());
+        if (subject && subject !== 'All') {
+          query = query.eq('subject_name', subject);
         }
-      }
-
-      const { data, count, error } = await query
-        .order('created_at', { ascending: false })
-        .range(skip, skip + limit - 1);
-
-      if (error || !data || data.length === 0) throw new Error('No Supabase results');
-      const total = count || data.length;
-      const totalPages = Math.ceil(total / limit);
-      return {
-        notes: data.map(formatNote),
-        pagination: {
-          currentPage: page,
-          totalPages,
-          totalNotes: total,
-          hasNextPage: page < totalPages,
-          hasPrevPage: page > 1,
-          limit
+        if (category && ['Theory', 'Lab', 'Suggestions', 'Syllabus'].includes(category)) {
+          query = query.eq('category', category);
         }
-      };
-    })().catch(() => null);
-    dbPromises.push(supabasePromise);
+        if (folder) {
+          if (folder === 'root' || folder === 'none') {
+            query = query.is('folder_name', null);
+          } else {
+            query = query.eq('folder_name', folder.trim());
+          }
+        }
 
-    const results = await Promise.all(dbPromises);
-    const responseData = results.find(r => r !== null);
+        const { data, count, error } = await query
+          .order('created_at', { ascending: false })
+          .range(skip, skip + limit - 1);
 
-    if (responseData) {
-      setCache(cacheKey, responseData);
-      return res.json(responseData);
+        if (error) markSupabaseIfMissing(error);
+        if (!error && data && data.length > 0) {
+          const total = count || data.length;
+          const totalPages = Math.ceil(total / limit);
+          const responseData = {
+            notes: data.map(formatNote),
+            pagination: {
+              currentPage: page,
+              totalPages,
+              totalNotes: total,
+              hasNextPage: page < totalPages,
+              hasPrevPage: page > 1,
+              limit
+            }
+          };
+          setCache(cacheKey, responseData);
+          setPublicCacheHeaders(res);
+          return res.json(responseData);
+        }
+      } catch (e) {}
     }
 
     res.json({
@@ -990,22 +1021,38 @@ exports.getAllNotes = async (req, res) => {
 exports.getNoteById = async (req, res) => {
   try {
     const { id } = req.params;
-
-    const { data, error } = await supabase
-      .from('notes')
-      .select('*')
-      .eq('id', id)
-      .single();
-
-    if (!error && data) {
-      return res.json(formatNote(data));
+    const cacheKey = `note_${id}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      setPublicCacheHeaders(res);
+      return res.json(cached);
     }
 
-    // Fallback to MongoDB
+    // 1. Fast path: MongoDB first
     if (mongoose.connection.readyState === 1 && mongoose.Types.ObjectId.isValid(id)) {
-      const note = await Note.findById(id);
+      const note = await Note.findById(id).lean();
       if (note) {
-        return res.json(formatNote(note));
+        const formatted = formatNote(note);
+        setCache(cacheKey, formatted);
+        setPublicCacheHeaders(res);
+        return res.json(formatted);
+      }
+    }
+
+    // 2. Supabase fallback
+    if (!supabaseUnavailable) {
+      const { data, error } = await supabase
+        .from('notes')
+        .select('*')
+        .eq('id', id)
+        .single();
+
+      if (error) markSupabaseIfMissing(error);
+      if (!error && data) {
+        const formatted = formatNote(data);
+        setCache(cacheKey, formatted);
+        setPublicCacheHeaders(res);
+        return res.json(formatted);
       }
     }
 

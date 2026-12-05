@@ -9,7 +9,7 @@ const resolvedBaseURL = rawBaseURL.replace(/https?:\/\/notesvilla\.onrender\.com
 
 const API = axios.create({
   baseURL: resolvedBaseURL,
-  timeout: 30000, // 30 second timeout (reduced from 60s for faster failure detection)
+  timeout: 65000, // Allow enough time for Render free-tier cold start (~35-55s) without aborting
   headers: {
     'Content-Type': 'application/json'
   }

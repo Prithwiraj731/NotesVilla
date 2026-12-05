@@ -13,11 +13,14 @@ import Header from './components/Header';
 import Footer from './components/Footer';
 import ProtectedRoute from './components/ProtectedRoute';
 import { setAuthToken } from './services/api';
+import { preloadNotesBundle } from './utils/notesPreloader';
 
 export default function App() {
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (token) setAuthToken(token);
+    // Warm up backend and hydrate Edge/SWR notes cache immediately on site visit
+    preloadNotesBundle().catch(() => {});
   }, []);
 
   return (
